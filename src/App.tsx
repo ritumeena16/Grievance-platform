@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import Layout from '@/components/Layout';
 import Dashboard from '@/pages/Dashboard';
@@ -9,7 +10,7 @@ import PreventiveActions from '@/pages/PreventiveActions';
 import DataImport from '@/pages/DataImport';
 import { useAuth } from '@/context/AuthContext';
 
-function ProtectedLayout({ children }) {
+function ProtectedLayout({ children }: { children: ReactNode }) {
   const { isAuthenticated, loading } = useAuth();
 
   if (loading) {

@@ -10,8 +10,7 @@
  * Pages should never call fetch() directly.  Use the `api` object.
  */
 
-const API_BASE =
-  import.meta.env.VITE_API_BASE || 'http://localhost:5000/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 // ---- token helpers (stored in localStorage so it survives reloads) --------
 
@@ -43,10 +42,8 @@ async function request(path, options = {}) {
   let res;
   try {
     res = await fetch(url, { ...options, headers });
-  } catch (networkErr) {
-    throw new Error(
-      'Cannot reach the server. Make sure the Flask backend is running on port 5000.',
-    );
+  } catch {
+    throw new Error('Cannot reach the server. Please try again.');
   }
 
   if (!res.ok) {
