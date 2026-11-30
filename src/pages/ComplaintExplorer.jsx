@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import {
   ArrowUpDown, ChevronLeft, ChevronRight, Eye, MapPin, User, Calendar,
   History, Link2, Lightbulb, Building2,
@@ -6,11 +6,17 @@ import {
 import FilterBar from '@/components/FilterBar';
 import Modal from '@/components/Modal';
 import { StatusBadge, PriorityBadge, RepeatBadge } from '@/components/Badges';
-import { COMPLAINTS, CATEGORIES, WARDS, DEPARTMENTS, STATUSES } from '@/data/mockData';
+import { api } from '@/services/api';
+import { useReferenceData, LoadingSpinner, ErrorState } from '@/hooks/useApi';
 
 const PAGE_SIZE = 10;
 
 export default function ComplaintExplorer() {
+  const { reference, loading: refLoading } = useReferenceData();
+  const [complaints, setComplaints] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
   const [search, setSearch] = useState('');
   const [dept, setDept] = useState('all');
   const [category, setCategory] = useState('all');
@@ -22,39 +28,36 @@ export default function ComplaintExplorer() {
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState(null);
 
-  const filtered = useMemo(() => {
-    let rows = COMPLAINTS.filter((c) => {
-      if (search) {
-        const q = search.toLowerCase();
-        if (
-          !c.description.toLowerCase().includes(q) &&
-          !c.id.toLowerCase().includes(q) &&
-          !c.location.toLowerCase().includes(q)
-        )
-          return false;
+  // Fetch complaints from backend with filter params.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        setLoading(true);
+        setError(null);
+        const params = {
+          search: search || undefined,
+          dept: dept !== 'all' ? dept : undefined,
+          category: category !== 'all' ? category : undefined,
+          ward: ward !== 'all' ? ward : undefined,
+          status: status !== 'all' ? status : undefined,
+          repeat: repeat !== 'all' ? repeat : undefined,
+          sort: sortKey,
+          dir: sortDir,
+        };
+        const data = await api.getComplaints(params);
+        if (!cancelled) setComplaints(data);
+      } catch (err) {
+        if (!cancelled) setError(err);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      if (dept !== 'all' && c.deptId !== dept) return false;
-      if (category !== 'all' && c.category !== category) return false;
-      if (ward !== 'all' && c.wardId !== ward) return false;
-      if (status !== 'all' && c.status !== status) return false;
-      if (repeat !== 'all' && c.repeat !== repeat) return false;
-      return true;
-    });
-
-    rows.sort((a, b) => {
-      let av = a[sortKey];
-      let bv = b[sortKey];
-      if (typeof av === 'string') av = av.toLowerCase();
-      if (typeof bv === 'string') bv = bv.toLowerCase();
-      if (av < bv) return sortDir === 'asc' ? -1 : 1;
-      if (av > bv) return sortDir === 'asc' ? 1 : -1;
-      return 0;
-    });
-    return rows;
+    })();
+    return () => { cancelled = true; };
   }, [search, dept, category, ward, status, repeat, sortKey, sortDir]);
 
-  const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
-  const pageRows = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const totalPages = Math.ceil(complaints.length / PAGE_SIZE);
+  const pageRows = complaints.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
   function toggleSort(key) {
     if (sortKey === key) {
@@ -69,11 +72,20 @@ export default function ComplaintExplorer() {
     setSearch(''); setDept('all'); setCategory('all'); setWard('all'); setStatus('all'); setRepeat('all'); setPage(0);
   }
 
+  if (refLoading) return <LoadingSpinner label="Loading reference data…" />;
+  if (loading && complaints.length === 0) return <LoadingSpinner label="Loading complaints…" />;
+  if (error && complaints.length === 0) return <ErrorState error={error} onRetry={reset} />;
+
+  const departments = reference?.departments || [];
+  const categories = reference?.categories || [];
+  const wards = reference?.wards || [];
+  const statuses = reference?.statuses || [];
+
   const filters = [
-    { key: 'dept', label: 'Department', value: dept, onChange: (v) => { setDept(v); setPage(0); }, options: [{ value: 'all', label: 'All Departments' }, ...DEPARTMENTS.map((d) => ({ value: d.id, label: d.name }))] },
-    { key: 'category', label: 'Category', value: category, onChange: (v) => { setCategory(v); setPage(0); }, options: [{ value: 'all', label: 'All Categories' }, ...CATEGORIES.map((c) => ({ value: c.id, label: c.name }))] },
-    { key: 'ward', label: 'Ward', value: ward, onChange: (v) => { setWard(v); setPage(0); }, options: [{ value: 'all', label: 'All Wards' }, ...WARDS.map((w) => ({ value: w.id, label: w.name }))] },
-    { key: 'status', label: 'Status', value: status, onChange: (v) => { setStatus(v); setPage(0); }, options: [{ value: 'all', label: 'All Statuses' }, ...STATUSES.map((s) => ({ value: s, label: s }))] },
+    { key: 'dept', label: 'Department', value: dept, onChange: (v) => { setDept(v); setPage(0); }, options: [{ value: 'all', label: 'All Departments' }, ...departments.map((d) => ({ value: d.id, label: d.name }))] },
+    { key: 'category', label: 'Category', value: category, onChange: (v) => { setCategory(v); setPage(0); }, options: [{ value: 'all', label: 'All Categories' }, ...categories.map((c) => ({ value: c.id, label: c.name }))] },
+    { key: 'ward', label: 'Ward', value: ward, onChange: (v) => { setWard(v); setPage(0); }, options: [{ value: 'all', label: 'All Wards' }, ...wards.map((w) => ({ value: w.id, label: w.name }))] },
+    { key: 'status', label: 'Status', value: status, onChange: (v) => { setStatus(v); setPage(0); }, options: [{ value: 'all', label: 'All Statuses' }, ...statuses.map((s) => ({ value: s, label: s }))] },
     { key: 'repeat', label: 'Type', value: repeat, onChange: (v) => { setRepeat(v); setPage(0); }, options: [{ value: 'all', label: 'All Types' }, { value: 'New', label: 'New' }, { value: 'Repeat', label: 'Repeat' }, { value: 'Duplicate', label: 'Duplicate' }] },
   ];
 
@@ -93,7 +105,7 @@ export default function ComplaintExplorer() {
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <p className="text-sm text-gray-500">
-          <span className="font-semibold text-navy-900">{filtered.length}</span> complaints found
+          <span className="font-semibold text-navy-900">{complaints.length}</span> complaints found
         </p>
       </div>
 
@@ -160,7 +172,7 @@ export default function ComplaintExplorer() {
         {totalPages > 0 && (
           <div className="flex items-center justify-between px-4 py-3 border-t border-gray-100 text-sm">
             <p className="text-gray-500">
-              Page {page + 1} of {totalPages} · {filtered.length} results
+              Page {page + 1} of {totalPages} · {complaints.length} results
             </p>
             <div className="flex items-center gap-2">
               <button
@@ -189,102 +201,128 @@ export default function ComplaintExplorer() {
 }
 
 function ComplaintDetail({ complaint, onClose }) {
+  const [detail, setDetail] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!complaint) { setDetail(null); return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        setLoading(true);
+        const data = await api.getComplaint(complaint.id);
+        if (!cancelled) setDetail(data);
+      } catch {
+        // Fall back to the list-level data (which lacks history/related/similar).
+        if (!cancelled) setDetail(complaint);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [complaint]);
+
   if (!complaint) return null;
-  const related = COMPLAINTS.filter(
-    (c) => c.id !== complaint.id && c.clusterId && c.clusterId === complaint.clusterId
-  ).slice(0, 5);
-  const similar = COMPLAINTS.filter(
-    (c) => c.id !== complaint.id && c.category === complaint.category && c.wardId === complaint.wardId
-  ).slice(0, 3);
+
+  // Use the fetched detail if available, otherwise the list row.
+  const c = detail || complaint;
+  const related = c.related || [];
+  const similar = c.similar || [];
+  const history = c.history || [];
+  const recommendation = c.recommendation || '';
 
   return (
     <Modal open={!!complaint} onClose={onClose} title={`Complaint ${complaint.id}`} subtitle={`${complaint.categoryName} · ${complaint.location}`} size="lg">
-      <div className="space-y-5">
-        {/* Top meta */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <MetaItem icon={Calendar} label="Date" value={complaint.date} />
-          <MetaItem icon={Building2} label="Department" value={complaint.deptName} />
-          <MetaItem icon={MapPin} label="Location" value={complaint.location} />
-          <MetaItem icon={User} label="Officer" value={complaint.assignedOfficer} />
+      {loading ? (
+        <div className="flex justify-center py-12">
+          <div className="w-6 h-6 border-2 border-navy-600 border-t-transparent rounded-full animate-spin" />
         </div>
+      ) : (
+        <div className="space-y-5">
+          {/* Top meta */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <MetaItem icon={Calendar} label="Date" value={c.date} />
+            <MetaItem icon={Building2} label="Department" value={c.deptName} />
+            <MetaItem icon={MapPin} label="Location" value={c.location} />
+            <MetaItem icon={User} label="Officer" value={c.assignedOfficer} />
+          </div>
 
-        <div className="flex flex-wrap gap-2">
-          <StatusBadge status={complaint.status} />
-          <RepeatBadge type={complaint.repeat} />
-          <PriorityBadge priority={complaint.priority} />
-        </div>
+          <div className="flex flex-wrap gap-2">
+            <StatusBadge status={c.status} />
+            <RepeatBadge type={c.repeat} />
+            <PriorityBadge priority={c.priority} />
+          </div>
 
-        {/* Description */}
-        <Section title="Complaint Description">
-          <p className="text-sm text-navy-800 leading-relaxed bg-gray-50 p-4 rounded-lg">{complaint.description}</p>
-          <p className="text-xs text-gray-400 mt-2">Language: {complaint.lang === 'hi' ? 'Hindi' : complaint.lang === 'hinglish' ? 'Hinglish' : 'English'}</p>
-        </Section>
+          {/* Description */}
+          <Section title="Complaint Description">
+            <p className="text-sm text-navy-800 leading-relaxed bg-gray-50 p-4 rounded-lg">{c.description}</p>
+            <p className="text-xs text-gray-400 mt-2">Language: {c.lang === 'hi' ? 'Hindi' : c.lang === 'hinglish' ? 'Hinglish' : 'English'}</p>
+          </Section>
 
-        {/* History */}
-        <Section title="Complaint History & Timeline" icon={History}>
-          <div className="space-y-3">
-            {complaint.history.map((h, i) => (
-              <div key={i} className="flex gap-3">
-                <div className="flex flex-col items-center">
-                  <span className="w-2.5 h-2.5 rounded-full bg-navy-400 mt-1" />
-                  {i < complaint.history.length - 1 && <span className="w-px flex-1 bg-gray-200 mt-1" />}
-                </div>
-                <div className="pb-3">
-                  <p className="text-sm text-navy-800">{h.action}</p>
-                  <p className="text-xs text-gray-500 mt-0.5">{h.date} · {h.by}</p>
-                </div>
+          {/* History */}
+          {history.length > 0 && (
+            <Section title="Complaint History & Timeline" icon={History}>
+              <div className="space-y-3">
+                {history.map((h, i) => (
+                  <div key={i} className="flex gap-3">
+                    <div className="flex flex-col items-center">
+                      <span className="w-2.5 h-2.5 rounded-full bg-navy-400 mt-1" />
+                      {i < history.length - 1 && <span className="w-px flex-1 bg-gray-200 mt-1" />}
+                    </div>
+                    <div className="pb-3">
+                      <p className="text-sm text-navy-800">{h.action}</p>
+                      <p className="text-xs text-gray-500 mt-0.5">{h.date} · {h.by}</p>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </Section>
+            </Section>
+          )}
 
-        {/* Related complaints */}
-        {related.length > 0 && (
-          <Section title={`Related Complaints (${complaint.clusterId})`} icon={Link2}>
-            <div className="space-y-2">
-              {related.map((r) => (
-                <div key={r.id} className="flex items-center justify-between p-3 rounded-lg bg-gray-50">
-                  <div className="min-w-0">
-                    <p className="text-sm text-navy-800 truncate">{r.description}</p>
-                    <p className="text-xs text-gray-500 mt-0.5">{r.id} · {r.date} · {r.ward}</p>
+          {/* Related complaints */}
+          {related.length > 0 && (
+            <Section title={`Related Complaints (${complaint.clusterId})`} icon={Link2}>
+              <div className="space-y-2">
+                {related.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between p-3 rounded-lg bg-gray-50">
+                    <div className="min-w-0">
+                      <p className="text-sm text-navy-800 truncate">{r.description}</p>
+                      <p className="text-xs text-gray-500 mt-0.5">{r.id} · {r.date} · {r.ward}</p>
+                    </div>
+                    <RepeatBadge type={r.repeat} />
                   </div>
-                  <RepeatBadge type={r.repeat} />
-                </div>
-              ))}
-            </div>
-          </Section>
-        )}
+                ))}
+              </div>
+            </Section>
+          )}
 
-        {/* Similarity info */}
-        {similar.length > 0 && (
-          <Section title="Similar Complaints (Same Area & Category)">
-            <div className="space-y-2">
-              {similar.map((s) => (
-                <div key={s.id} className="flex items-center justify-between p-3 rounded-lg border border-gray-100">
-                  <div className="min-w-0">
-                    <p className="text-sm text-navy-800 truncate">{s.description}</p>
-                    <p className="text-xs text-gray-500 mt-0.5">{s.id} · {s.date}</p>
+          {/* Similarity info */}
+          {similar.length > 0 && (
+            <Section title="Similar Complaints (Same Area & Category)">
+              <div className="space-y-2">
+                {similar.map((s) => (
+                  <div key={s.id} className="flex items-center justify-between p-3 rounded-lg border border-gray-100">
+                    <div className="min-w-0">
+                      <p className="text-sm text-navy-800 truncate">{s.description}</p>
+                      <p className="text-xs text-gray-500 mt-0.5">{s.id} · {s.date}</p>
+                    </div>
+                    <span className="text-xs text-gray-400">Similarity: {s.similarity || 87}%</span>
                   </div>
-                  <span className="text-xs text-gray-400">Similarity: 87%</span>
-                </div>
-              ))}
-            </div>
-          </Section>
-        )}
+                ))}
+              </div>
+            </Section>
+          )}
 
-        {/* Recommendation */}
-        <Section title="Recommended Next Step" icon={Lightbulb}>
-          <div className="p-4 rounded-lg bg-teal-50 border border-teal-100">
-            <p className="text-sm text-navy-800">
-              {complaint.repeat === 'Repeat'
-                ? 'This is a repeat complaint. Initiate root-cause analysis to identify why the issue recurred despite prior resolution. Avoid temporary fixes.'
-                : complaint.repeat === 'Duplicate'
-                ? 'Duplicate detected. Link to the original complaint and avoid duplicate processing. Inform the reporter of the existing ticket.'
-                : 'Forward to the relevant department for investigation. Monitor for repeat reports from the same location to detect emerging patterns.'}
-            </p>
-          </div>
-        </Section>
-      </div>
+          {/* Recommendation */}
+          {recommendation && (
+            <Section title="Recommended Next Step" icon={Lightbulb}>
+              <div className="p-4 rounded-lg bg-teal-50 border border-teal-100">
+                <p className="text-sm text-navy-800">{recommendation}</p>
+              </div>
+            </Section>
+          )}
+        </div>
+      )}
     </Modal>
   );
 }

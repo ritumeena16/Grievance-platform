@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   LineChart, Line, AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
@@ -7,10 +7,8 @@ import {
 import { Lightbulb, ArrowUpRight, TrendingUp, AlertCircle } from 'lucide-react';
 import StatCard from '@/components/StatCard';
 import InsightCard from '@/components/InsightCard';
-import {
-  getKPIs, getComplaintVolumeTrend, getCategoryDistribution,
-  getDepartmentPerformance, getEmergingIssues,
-} from '@/data/mockData';
+import { api } from '@/services/api';
+import { LoadingSpinner, ErrorState } from '@/hooks/useApi';
 
 const granularityOptions = [
   { value: 'daily', label: 'Daily' },
@@ -45,11 +43,44 @@ const tooltipStyle = {
 export default function Dashboard() {
   const navigate = useNavigate();
   const [granularity, setGranularity] = useState('daily');
-  const kpis = getKPIs();
-  const volumeData = getComplaintVolumeTrend(granularity);
-  const categoryData = getCategoryDistribution();
-  const deptData = getDepartmentPerformance();
-  const emergingIssues = getEmergingIssues();
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        setLoading(true);
+        setError(null);
+        const d = await api.getDashboard(granularity);
+        if (!cancelled) setData(d);
+      } catch (err) {
+        if (!cancelled) setError(err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [granularity]);
+
+  async function refetch() {
+    try {
+      setLoading(true);
+      setError(null);
+      const d = await api.getDashboard(granularity);
+      setData(d);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (loading) return <LoadingSpinner label="Loading dashboard…" />;
+  if (error) return <ErrorState error={error} onRetry={refetch} />;
+
+  const { kpis, complaintVolumeTrend: volumeData, categoryDistribution: categoryData, departmentPerformance: deptData, emergingIssues } = data;
 
   const newVsRepeat = [
     { name: 'New Complaints', value: kpis[0].value - kpis[1].value, color: '#2c4f88' },
@@ -194,23 +225,27 @@ export default function Dashboard() {
             <span className="text-xs text-gray-500">Recently increasing</span>
           </div>
           <div className="space-y-3">
-            {emergingIssues.slice(0, 4).map((issue) => {
-              const change = issue.count * 2;
-              return (
-                <div key={issue.id} className="flex items-center justify-between p-3 rounded-lg bg-gray-50 hover:bg-gray-100 transition-colors">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm text-navy-800 truncate">{issue.text}</p>
-                    <p className="text-xs text-gray-500 mt-0.5">{issue.location}</p>
+            {emergingIssues.length === 0 ? (
+              <p className="text-sm text-gray-400 text-center py-4">No emerging issues detected.</p>
+            ) : (
+              emergingIssues.slice(0, 4).map((issue) => {
+                const change = issue.count * 2;
+                return (
+                  <div key={issue.id} className="flex items-center justify-between p-3 rounded-lg bg-gray-50 hover:bg-gray-100 transition-colors">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm text-navy-800 truncate">{issue.text}</p>
+                      <p className="text-xs text-gray-500 mt-0.5">{issue.location}</p>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0 ml-3">
+                      <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-amber-600">
+                        <ArrowUpRight className="w-3 h-3" />+{change}%
+                      </span>
+                      <span className="text-sm font-semibold text-navy-900 tabular-nums">{issue.count}</span>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-3 shrink-0 ml-3">
-                    <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-amber-600">
-                      <ArrowUpRight className="w-3 h-3" />+{change}%
-                    </span>
-                    <span className="text-sm font-semibold text-navy-900 tabular-nums">{issue.count}</span>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </div>
 
@@ -223,13 +258,17 @@ export default function Dashboard() {
             <span className="text-xs text-gray-500">AI-generated</span>
           </div>
           <div className="space-y-3">
-            {emergingIssues.map((insight) => (
-              <InsightCard
-                key={insight.id}
-                insight={insight}
-                onView={() => navigate('/root-cause')}
-              />
-            ))}
+            {emergingIssues.length === 0 ? (
+              <p className="text-sm text-gray-400 text-center py-4">No priority insights available.</p>
+            ) : (
+              emergingIssues.map((insight) => (
+                <InsightCard
+                  key={insight.id}
+                  insight={insight}
+                  onView={() => navigate('/root-cause')}
+                />
+              ))
+            )}
           </div>
         </div>
       </div>
