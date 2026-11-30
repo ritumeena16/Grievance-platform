@@ -432,21 +432,23 @@ def get_complaint_volume_trend(conn, granularity="daily"):
     ).fetchall()
 
     if granularity == "monthly":
+        month_names = {
+            "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr",
+            "05": "May", "06": "Jun", "07": "Jul", "08": "Aug",
+            "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec",
+        }
         buckets = defaultdict(lambda: {"new": 0, "repeat": 0})
         for r in rows:
             month = r["date"][:7]  # YYYY-MM
-            label = month[5:]       # MM
             if r["repeat_type"] == "New":
                 buckets[month]["new"] += 1
             else:
                 buckets[month]["repeat"] += 1
-        # Convert to display labels (use month number)
         return [
-            {"name": ["Aug", "Sep", "Oct", "Nov"].get(m, m),
+            {"name": month_names.get(m[-2:], m[-2:]),
              "new": d["new"], "repeat": d["repeat"]}
             for m, d in sorted(buckets.items())
-            if (m[-2:] in ("08", "09", "10", "11"))
-        ][:4]
+        ][:6]
     elif granularity == "weekly":
         buckets = defaultdict(lambda: {"new": 0, "repeat": 0})
         for r in rows:

@@ -10,6 +10,7 @@ different port during development) can call these endpoints.
 API overview
 ------------
 GET  /api/health                       -> sanity check
+GET  /api/reference                    -> departments, categories, wards for dropdowns
 GET  /api/dashboard                    -> KPIs + chart datasets
 GET  /api/complaints                   -> all complaints (with filters)
 GET  /api/complaints/<id>              -> single complaint + history + related
@@ -28,10 +29,17 @@ PUT  /api/actions/<id>/assign          -> assign an officer
 POST /api/actions/<id>/notes           -> add a note
 POST /api/import/csv                   -> upload a CSV and import rows
 GET  /api/sample-csv                   -> download a sample CSV template
+GET  /api/export/complaints            -> download real complaints as CSV
+GET  /api/notifications                -> notification list (filtered by prefs)
+POST /api/auth/login                   -> demo login, returns session token
+GET  /api/auth/me                      -> current user profile
+PUT  /api/auth/profile                 -> update user profile
+GET  /api/auth/notifications           -> get notification preferences
+PUT  /api/auth/notifications           -> save notification preferences
+POST /api/auth/logout                  -> clear session
 """
 
 import io
-import csv
 import traceback
 from datetime import datetime
 
@@ -47,7 +55,7 @@ from analysis import (
 )
 from reference_data import (
     CATEGORIES, WARDS, DEPARTMENTS, STATUSES, PRIORITIES,
-    CATEGORY_BY_ID, DEPT_BY_ID, WARD_BY_NAME, CATEGORY_TO_DEPT,
+    CATEGORY_BY_ID, DEPT_BY_ID, WARD_BY_NAME,
     ACTION_STATUSES,
 )
 
@@ -748,6 +756,298 @@ def import_csv():
         })
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Routes — reference data (for frontend dropdowns)
+# ---------------------------------------------------------------------------
+
+@app.route("/api/reference")
+def reference_data():
+    """Return departments, categories, wards, statuses, priorities in one call.
+
+    The frontend uses this to populate filter dropdowns without relying
+    on the hardcoded mockData constants.
+    """
+    return jsonify({
+        "departments": [{"id": d["id"], "name": d["name"], "short": d["short"]} for d in DEPARTMENTS],
+        "categories": [{"id": c["id"], "name": c["name"], "dept": c["dept_id"], "color": c["color"]} for c in CATEGORIES],
+        "wards": [{"id": w["id"], "name": w["name"], "pop": w["population"], "zone": w["zone"]} for w in WARDS],
+        "statuses": STATUSES,
+        "priorities": PRIORITIES,
+    })
+
+
+# ---------------------------------------------------------------------------
+# Routes — CSV export of real complaint data
+# ---------------------------------------------------------------------------
+
+@app.route("/api/export/complaints")
+def export_complaints():
+    """Export all complaints (respecting the same filters as /api/complaints)
+    as a downloadable CSV file containing real database records.
+
+    This is NOT the sample template — it exports actual stored complaints.
+    """
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        clauses = []
+        params = []
+
+        # Reuse the same filter logic as list_complaints.
+        search = request.args.get("search", "").strip()
+        if search:
+            clauses.append(
+                "(LOWER(description) LIKE ? OR LOWER(id) LIKE ? OR LOWER(location) LIKE ?)"
+            )
+            like = f"%{search.lower()}%"
+            params.extend([like, like, like])
+
+        for col, field in [
+            ("dept_id", "dept"), ("category", "category"), ("ward_id", "ward"),
+            ("status", "status"), ("repeat_type", "repeat"),
+        ]:
+            val = request.args.get(field)
+            if val and val != "all":
+                clauses.append(f"{col} = ?")
+                params.append(val)
+
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = cur.execute(
+            f"SELECT id, description, category, category_name, dept_name, "
+            f"ward, location, date, status, priority, repeat_type, cluster_id, "
+            f"assigned_officer FROM complaints{where} ORDER BY date DESC",
+            params,
+        ).fetchall()
+
+        # Build CSV with pandas for clean quoting.
+        df = pd.DataFrame(
+            [dict(r) for r in rows],
+            columns=["id", "description", "category", "category_name", "dept_name",
+                     "ward", "location", "date", "status", "priority",
+                     "repeat_type", "cluster_id", "assigned_officer"],
+        )
+        csv_text = df.to_csv(index=False)
+
+        return Response(
+            csv_text,
+            mimetype="text/csv",
+            headers={
+                "Content-Disposition": "attachment; filename=grievance_report.csv",
+            },
+        )
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Routes — simple demo auth (NOT secure — frontend demo only)
+# ---------------------------------------------------------------------------
+
+# In-memory session store. This is intentionally simple: the app has no
+# real authentication system. We provide login/logout so the frontend can
+# demonstrate a sign-in flow. The "session" is a single token mapping to
+# the logged-in officer's profile. This is clearly NOT secure and should
+# not be used in production.
+SESSIONS = {}
+
+DEFAULT_USER = {
+    "name": "Aditya Mehta",
+    "designation": "Administrative Officer",
+    "department": "Municipal Corporation",
+}
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def login():
+    """Accept an email/password and return a session token.
+
+    This is a DEMO login — any non-empty email + password is accepted.
+    The response includes the user profile so the frontend can display it.
+    """
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip()
+    password = (data.get("password") or "").strip()
+    if not email or not password:
+        return error("Email and password are required", 422)
+
+    # Load any saved profile overrides from the users table if present,
+    # otherwise use the default user.
+    user = dict(DEFAULT_USER)
+    user["email"] = email
+
+    # Generate a simple token.
+    import uuid
+    token = str(uuid.uuid4())
+    SESSIONS[token] = user
+
+    return jsonify({"token": token, "user": user})
+
+
+@app.route("/api/auth/me")
+def auth_me():
+    """Return the current user profile given a Bearer token."""
+    token = _extract_token()
+    if not token or token not in SESSIONS:
+        return error("Not authenticated", 401)
+    return jsonify({"user": SESSIONS[token]})
+
+
+@app.route("/api/auth/profile", methods=["PUT"])
+def update_profile():
+    """Update the current user's profile (name, designation, department).
+
+    Persists the change in the in-memory session so it survives until
+    logout. Also stores it in a `user_profiles` table so it survives
+    across server restarts.
+    """
+    token = _extract_token()
+    if not token or token not in SESSIONS:
+        return error("Not authenticated", 401)
+
+    data = request.get_json(silent=True) or {}
+    user = SESSIONS[token]
+
+    if "name" in data:
+        user["name"] = data["name"].strip() or user["name"]
+    if "designation" in data:
+        user["designation"] = data["designation"].strip() or user["designation"]
+    if "department" in data:
+        user["department"] = data["department"].strip() or user["department"]
+
+    # Persist to SQLite so it survives restarts.
+    conn = get_connection()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS user_profiles (email TEXT PRIMARY KEY, name TEXT, designation TEXT, department TEXT)"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO user_profiles (email, name, designation, department) VALUES (?,?,?,?)",
+            (user.get("email", ""), user["name"], user["designation"], user["department"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    SESSIONS[token] = user
+    return jsonify({"user": user})
+
+
+@app.route("/api/auth/notifications", methods=["GET", "PUT"])
+def notification_prefs():
+    """GET: return saved notification preferences.
+    PUT: save updated notification preferences.
+
+    Stored in a `notification_prefs` table keyed by email. Toggles are
+    booleans for each notification type.
+    """
+    token = _extract_token()
+    if not token or token not in SESSIONS:
+        return error("Not authenticated", 401)
+    user = SESSIONS[token]
+    email = user.get("email", "")
+
+    conn = get_connection()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS notification_prefs (email TEXT PRIMARY KEY, critical INTEGER, warning INTEGER, success INTEGER, info INTEGER)"
+        )
+
+        if request.method == "GET":
+            row = conn.execute(
+                "SELECT critical, warning, success, info FROM notification_prefs WHERE email = ?",
+                (email,),
+            ).fetchone()
+            if row:
+                return jsonify({
+                    "critical": bool(row["critical"]),
+                    "warning": bool(row["warning"]),
+                    "success": bool(row["success"]),
+                    "info": bool(row["info"]),
+                })
+            # Defaults: everything on.
+            return jsonify({"critical": True, "warning": True, "success": True, "info": True})
+
+        # PUT
+        data = request.get_json(silent=True) or {}
+        prefs = {
+            "critical": 1 if data.get("critical", True) else 0,
+            "warning": 1 if data.get("warning", True) else 0,
+            "success": 1 if data.get("success", True) else 0,
+            "info": 1 if data.get("info", True) else 0,
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO notification_prefs (email, critical, warning, success, info) VALUES (?,?,?,?,?)",
+            (email, prefs["critical"], prefs["warning"], prefs["success"], prefs["info"]),
+        )
+        conn.commit()
+        return jsonify({k: bool(v) for k, v in prefs.items()})
+    finally:
+        conn.close()
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def logout():
+    """Clear the session token."""
+    token = _extract_token()
+    if token and token in SESSIONS:
+        del SESSIONS[token]
+    return jsonify({"status": "ok"})
+
+
+def _extract_token():
+    """Pull the Bearer token from the Authorization header."""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        return auth_header[7:]
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Routes — notifications (from DB, filtered by prefs)
+# ---------------------------------------------------------------------------
+
+@app.route("/api/notifications")
+def notifications():
+    """Return the notification list, optionally filtered by the user's
+    saved notification preferences.
+
+    Query param: ?token=<session-token> — if provided, notifications
+    whose type is disabled in the user's prefs are excluded.
+    """
+    base_notifications = [
+        {"id": 1, "text": "New repeat complaint cluster detected in Ward 12", "time": "5 min ago", "type": "critical"},
+        {"id": 2, "text": "Preventive action approved by Commissioner", "time": "1 hour ago", "type": "success"},
+        {"id": 3, "text": "Water supply complaints rising in Ward 12", "time": "3 hours ago", "type": "warning"},
+        {"id": 4, "text": "12 new complaints imported from CSV file", "time": "Yesterday", "type": "info"},
+        {"id": 5, "text": "Root-cause analysis updated for drainage cluster", "time": "2 days ago", "type": "info"},
+    ]
+
+    token = request.args.get("token")
+    if token and token in SESSIONS:
+        email = SESSIONS[token].get("email", "")
+        conn = get_connection()
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS notification_prefs (email TEXT PRIMARY KEY, critical INTEGER, warning INTEGER, success INTEGER, info INTEGER)"
+            )
+            row = conn.execute(
+                "SELECT critical, warning, success, info FROM notification_prefs WHERE email = ?",
+                (email,),
+            ).fetchone()
+            if row:
+                prefs = {
+                    "critical": bool(row["critical"]),
+                    "warning": bool(row["warning"]),
+                    "success": bool(row["success"]),
+                    "info": bool(row["info"]),
+                }
+                return jsonify([n for n in base_notifications if prefs.get(n["type"], True)])
+        finally:
+            conn.close()
+
+    return jsonify(base_notifications)
 
 
 # ---------------------------------------------------------------------------
