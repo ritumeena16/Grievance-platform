@@ -10,7 +10,37 @@
  * Pages should never call fetch() directly.  Use the `api` object.
  */
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+function resolveApiBase() {
+  const raw = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '');
+  if (!raw || raw === '/') return '/api';
+
+  if (typeof window !== 'undefined' && /^https?:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      const isLocalTarget = /^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname);
+      const isLocalPage = /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+      if (isLocalTarget && !isLocalPage) {
+        return '/api';
+      }
+      if (
+        /\.run\.app$/i.test(parsed.hostname) &&
+        /\.run\.app$/i.test(window.location.hostname) &&
+        parsed.origin !== window.location.origin
+      ) {
+        return '/api';
+      }
+      if (!parsed.pathname || parsed.pathname === '/') {
+        return `${raw}/api`;
+      }
+    } catch {
+      return '/api';
+    }
+  }
+
+  return raw;
+}
+
+const API_BASE = resolveApiBase();
 
 // ---- token helpers (stored in localStorage so it survives reloads) --------
 
@@ -27,7 +57,7 @@ export function setToken(token) {
 
 // ---- core request function ------------------------------------------------
 
-async function request(path, options = {}) {
+async function request(path, options = {}, attempt = 0) {
   const url = `${API_BASE}${path}`;
   const token = getToken();
 
@@ -46,22 +76,45 @@ async function request(path, options = {}) {
     throw new Error('Cannot reach the server. Please try again.');
   }
 
+  const contentType = res.headers.get('content-type') || '';
+
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
-    try {
-      const body = await res.json();
-      if (body.error) message = body.error;
-    } catch {
-      // response had no JSON body — keep the generic message
+    if (contentType.includes('application/json')) {
+      try {
+        const body = await res.json();
+        if (body?.error) message = body.error;
+      } catch {
+        // invalid JSON error payload — keep status message
+      }
     }
     const err = new Error(message);
     err.status = res.status;
     throw err;
   }
 
-  const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
-    return res.json();
+    try {
+      return await res.json();
+    } catch {
+      throw new Error(`Server returned malformed JSON (${res.status}) for ${url}.`);
+    }
+  }
+
+  if (options.expectJson) {
+    let preview = '';
+    try {
+      preview = await res.text();
+    } catch {
+      preview = '';
+    }
+    if (attempt < 1 && /<title>\s*Starting Server\.\.\.\s*<\/title>/i.test(preview)) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      return request(path, options, attempt + 1);
+    }
+    throw new Error(
+      `Server returned a non-JSON response (${res.status} ${contentType || 'unknown'}) from ${url}.`,
+    );
   }
   // Non-JSON (e.g. CSV download) — return the Response so callers can
   // call .text() or .blob() on it.
@@ -95,27 +148,49 @@ export const api = {
   getReference: () => request('/reference'),
 
   // -- Dashboard ----------------------------------------------------------
-  getDashboard: (granularity = 'daily') =>
-    request(`/dashboard?granularity=${encodeURIComponent(granularity)}`),
+  getDashboard: (granularity = 'daily', params = {}) => {
+    const qs = buildQuery({ granularity, ...params });
+    return request(`/dashboard${qs}`);
+  },
 
   // -- Complaints ---------------------------------------------------------
   getComplaints: (params = {}) => {
     const qs = buildQuery(params);
     return request(`/complaints${qs}`);
   },
+  searchComplaints: (q, limit = 10) => {
+    const qs = buildQuery({ q, limit });
+    return request(`/search${qs}`);
+  },
   getComplaint: (id) => request(`/complaints/${encodeURIComponent(id)}`),
 
   // -- Clusters -----------------------------------------------------------
-  getClusters: () => request('/clusters'),
-  getCluster: (id) => request(`/clusters/${encodeURIComponent(id)}`),
-  getRootCause: (id) =>
-    request(`/clusters/${encodeURIComponent(id)}/root-cause`),
+  getClusters: (params = {}) => {
+    const qs = buildQuery(params);
+    return request(`/clusters${qs}`);
+  },
+  getCluster: (id, params = {}) => {
+    const qs = buildQuery(params);
+    return request(`/clusters/${encodeURIComponent(id)}${qs}`);
+  },
+  getRootCause: (id, params = {}) => {
+    const qs = buildQuery(params);
+    return request(`/clusters/${encodeURIComponent(id)}/root-cause${qs}`);
+  },
 
   // -- Hotspots & trends --------------------------------------------------
-  getHotspots: (days = 30) =>
-    request(`/hotspots?days=${encodeURIComponent(days)}`),
-  getTrends: (granularity = 'daily') =>
-    request(`/trends?granularity=${encodeURIComponent(granularity)}`),
+  getHotspots: (daysOrParams = 30) => {
+    const params =
+      typeof daysOrParams === 'object' && daysOrParams !== null
+        ? daysOrParams
+        : { days: daysOrParams };
+    const qs = buildQuery(params);
+    return request(`/hotspots${qs}`);
+  },
+  getTrends: (granularity = 'daily', params = {}) => {
+    const qs = buildQuery({ granularity, ...params });
+    return request(`/trends${qs}`);
+  },
 
   // -- Departments / categories / emerging --------------------------------
   getDepartments: () => request('/departments'),
@@ -142,10 +217,15 @@ export const api = {
     }),
 
   // -- Import / export ----------------------------------------------------
-  importCsv: (csvText) =>
+  validateCsv: (csvText, mapping) =>
+    request('/import/validate', {
+      method: 'POST',
+      body: JSON.stringify({ csv: csvText, mapping }),
+    }),
+  importCsv: (csvText, mapping) =>
     request('/import/csv', {
       method: 'POST',
-      body: JSON.stringify({ csv: csvText }),
+      body: JSON.stringify({ csv: csvText, mapping }),
     }),
   exportComplaints: (params = {}) => {
     const qs = buildQuery(params);
@@ -159,6 +239,14 @@ export const api = {
     const qs = token ? `?token=${encodeURIComponent(token)}` : '';
     return request(`/notifications${qs}`);
   },
+
+  // -- AI Assistant -------------------------------------------------------
+  askAi: ({ message, history = [], dateRange = 'all' }) =>
+    request('/ai/chat', {
+      method: 'POST',
+      expectJson: true,
+      body: JSON.stringify({ message, history, dateRange }),
+    }),
 };
 
 // ---- helpers --------------------------------------------------------------

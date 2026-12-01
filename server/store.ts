@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import {
   WARDS,
   STATUSES,
@@ -122,6 +123,8 @@ function createRng(initialSeed: number) {
   };
 }
 
+const STORE_FILE = '/tmp/grievance-store.json';
+
 class InMemoryStore {
   complaints: ComplaintRecord[] = [];
   complaintHistory = new Map<string, ComplaintHistoryEntry[]>();
@@ -133,6 +136,83 @@ class InMemoryStore {
 
   constructor() {
     this.seed();
+    this.loadPersisted();
+  }
+
+  private loadPersisted() {
+    try {
+      if (!fs.existsSync(STORE_FILE)) return;
+      const raw = fs.readFileSync(STORE_FILE, 'utf-8');
+      const data = JSON.parse(raw);
+
+      if (Array.isArray(data.importedComplaints)) {
+        const existingIds = new Set(this.complaints.map((c) => c.id));
+        for (const c of data.importedComplaints) {
+          if (c?.id && !existingIds.has(c.id)) {
+            this.complaints.push(c);
+            existingIds.add(c.id);
+          }
+        }
+      }
+      if (data.complaintHistory && typeof data.complaintHistory === 'object') {
+        for (const [id, hist] of Object.entries(data.complaintHistory)) {
+          if (Array.isArray(hist)) {
+            this.complaintHistory.set(id, hist as ComplaintHistoryEntry[]);
+          }
+        }
+      }
+      if (Array.isArray(data.actions) && data.actions.length > 0) {
+        this.actions = data.actions;
+      }
+      if (data.sessions && typeof data.sessions === 'object') {
+        for (const [token, profile] of Object.entries(data.sessions)) {
+          if (profile && typeof profile === 'object') {
+            this.sessions.set(token, profile as UserProfile);
+          }
+        }
+      }
+      if (data.userProfiles && typeof data.userProfiles === 'object') {
+        for (const [email, profile] of Object.entries(data.userProfiles)) {
+          if (profile && typeof profile === 'object') {
+            this.userProfiles.set(email, profile as UserProfile);
+          }
+        }
+      }
+      if (data.notificationPrefs && typeof data.notificationPrefs === 'object') {
+        for (const [email, prefs] of Object.entries(data.notificationPrefs)) {
+          if (prefs && typeof prefs === 'object') {
+            this.notificationPrefs.set(email, prefs as NotificationPrefs);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Could not load persisted store:', err);
+    }
+  }
+
+  save() {
+    try {
+      const importedComplaints = this.complaints.filter(
+        (c) => c.reporter === 'CSV Import',
+      );
+      const importedHistory: Record<string, ComplaintHistoryEntry[]> = {};
+      for (const c of importedComplaints) {
+        const hist = this.complaintHistory.get(c.id);
+        if (hist) importedHistory[c.id] = hist;
+      }
+
+      const payload = {
+        actions: this.actions,
+        sessions: Object.fromEntries(this.sessions.entries()),
+        userProfiles: Object.fromEntries(this.userProfiles.entries()),
+        notificationPrefs: Object.fromEntries(this.notificationPrefs.entries()),
+        importedComplaints,
+        complaintHistory: importedHistory,
+      };
+      fs.writeFileSync(STORE_FILE, JSON.stringify(payload), 'utf-8');
+    } catch (err) {
+      console.warn('Could not persist store:', err);
+    }
   }
 
   private seed() {

@@ -8,6 +8,7 @@ import { Lightbulb, ArrowUpRight, TrendingUp, AlertCircle } from 'lucide-react';
 import StatCard from '@/components/StatCard';
 import InsightCard from '@/components/InsightCard';
 import { api } from '@/services/api';
+import { useGlobalFilters } from '@/context/FilterContext';
 import { LoadingSpinner, ErrorState } from '@/hooks/useApi';
 
 const granularityOptions = [
@@ -42,6 +43,7 @@ const tooltipStyle = {
 
 export default function Dashboard() {
   const navigate = useNavigate();
+  const { dateRangeParam } = useGlobalFilters();
   const [granularity, setGranularity] = useState('daily');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -53,7 +55,7 @@ export default function Dashboard() {
       try {
         setLoading(true);
         setError(null);
-        const d = await api.getDashboard(granularity);
+        const d = await api.getDashboard(granularity, { dateRange: dateRangeParam });
         if (!cancelled) setData(d);
       } catch (err) {
         if (!cancelled) setError(err);
@@ -62,13 +64,13 @@ export default function Dashboard() {
       }
     })();
     return () => { cancelled = true; };
-  }, [granularity]);
+  }, [granularity, dateRangeParam]);
 
   async function refetch() {
     try {
       setLoading(true);
       setError(null);
-      const d = await api.getDashboard(granularity);
+      const d = await api.getDashboard(granularity, { dateRange: dateRangeParam });
       setData(d);
     } catch (err) {
       setError(err);

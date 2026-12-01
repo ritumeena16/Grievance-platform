@@ -1,15 +1,24 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   ShieldCheck, Check, X, UserPlus, MessageSquarePlus, Calendar, Building2,
-  Flag, History, FileText, Send,
+  Flag, History, FileText, Pencil, AlertCircle,
 } from 'lucide-react';
 import FilterBar from '@/components/FilterBar';
 import Modal from '@/components/Modal';
 import { StatusBadge, PriorityBadge } from '@/components/Badges';
-import { ACTIONS, DEPARTMENTS } from '@/data/mockData';
-import { usePersistentState } from '@/utils/usePersistentState';
+import { api } from '@/services/api';
+import { useAuth } from '@/context/AuthContext';
+import { useReferenceData, LoadingSpinner, ErrorState } from '@/hooks/useApi';
 
 const ACTION_STATUSES = ['Pending Review', 'Approved', 'In Progress', 'Completed', 'Rejected'];
+
+const OFFICERS = [
+  { name: 'Rajesh Sharma', role: 'Executive Engineer' },
+  { name: 'Anita Verma', role: 'Sanitation Officer' },
+  { name: 'Sunil Gupta', role: 'Asst. Municipal Commissioner' },
+  { name: 'Priya Singh', role: 'Electrical Engineer' },
+  { name: 'Mohan Khan', role: 'Field Supervisor' },
+];
 
 const statusCounts = (actions) => {
   const counts = { 'Pending Review': 0, Approved: 0, 'In Progress': 0, Completed: 0, Rejected: 0 };
@@ -18,13 +27,38 @@ const statusCounts = (actions) => {
 };
 
 export default function PreventiveActions() {
-  const [actions, setActions] = usePersistentState('preventive_actions', ACTIONS);
+  const { user, isAuthenticated } = useAuth();
+  const { reference } = useReferenceData();
+  const [actions, setActions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [deptFilter, setDeptFilter] = useState('all');
   const [selectedId, setSelectedId] = useState(null);
   const [toast, setToast] = useState(null);
+
+  const canEdit = isAuthenticated && !!user;
+  const departments = reference?.departments || [];
+
+  const fetchActions = useCallback(async ({ silent = false } = {}) => {
+    try {
+      if (!silent) setLoading(true);
+      setError(null);
+      const data = await api.getActions();
+      setActions(data);
+    } catch (err) {
+      if (!silent) setError(err);
+      else throw err;
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchActions();
+  }, [fetchActions]);
 
   const filtered = useMemo(() => {
     return actions.filter((a) => {
@@ -39,13 +73,13 @@ export default function PreventiveActions() {
     });
   }, [actions, search, statusFilter, priorityFilter, deptFilter]);
 
-  const selected = actions.find((a) => a.id === selectedId);
+  const selected = actions.find((a) => a.id === selectedId) || null;
   const counts = statusCounts(actions);
 
   const filters = [
     { key: 'status', label: 'Status', value: statusFilter, onChange: setStatusFilter, options: [{ value: 'all', label: 'All Statuses' }, ...ACTION_STATUSES.map((s) => ({ value: s, label: s }))] },
     { key: 'priority', label: 'Priority', value: priorityFilter, onChange: setPriorityFilter, options: [{ value: 'all', label: 'All Priorities' }, { value: 'Critical', label: 'Critical' }, { value: 'High', label: 'High' }, { value: 'Medium', label: 'Medium' }, { value: 'Low', label: 'Low' }] },
-    { key: 'dept', label: 'Department', value: deptFilter, onChange: setDeptFilter, options: [{ value: 'all', label: 'All Departments' }, ...DEPARTMENTS.map((d) => ({ value: d.name, label: d.name }))] },
+    { key: 'dept', label: 'Department', value: deptFilter, onChange: setDeptFilter, options: [{ value: 'all', label: 'All Departments' }, ...departments.map((d) => ({ value: d.name, label: d.name }))] },
   ];
 
   function showToast(text) {
@@ -53,33 +87,27 @@ export default function PreventiveActions() {
     setTimeout(() => setToast(null), 3000);
   }
 
-  function updateAction(id, updates, historyEntry) {
-    setActions((prev) =>
-      prev.map((a) =>
-        a.id === id
-          ? { ...a, ...updates, history: historyEntry ? [...(a.history || []), historyEntry] : a.history }
-          : a
-      )
-    );
-  }
-
-  function changeStatus(id, status) {
-    updateAction(id, { status }, { date: new Date().toISOString().slice(0, 10), action: `Status changed to "${status}"`, by: 'Aditya Mehta' });
+  async function changeStatus(id, status) {
+    await api.updateActionStatus(id, status, user?.name || 'Admin');
+    await fetchActions({ silent: true });
     showToast(`Action ${id} marked as ${status}`);
   }
 
-  function approve(id) { changeStatus(id, 'Approved'); }
-  function reject(id) { changeStatus(id, 'Rejected'); }
-
-  function assignOfficer(id, officer) {
-    updateAction(id, { officer }, { date: new Date().toISOString().slice(0, 10), action: `Assigned to ${officer}`, by: 'Aditya Mehta' });
+  async function assignOfficer(id, officerName) {
+    const officerObj = OFFICERS.find((o) => o.name === officerName);
+    await api.assignOfficer(id, officerName, officerObj?.role || '', user?.name || 'Admin');
+    await fetchActions({ silent: true });
     showToast(`Officer assigned to ${id}`);
   }
 
-  function addNote(id, note) {
-    setActions((prev) => prev.map((a) => (a.id === id ? { ...a, notes: [...(a.notes || []), { text: note, date: new Date().toISOString().slice(0, 10), by: 'Aditya Mehta' }] } : a)));
+  async function addNote(id, note) {
+    await api.addNote(id, note, user?.name || 'Admin');
+    await fetchActions({ silent: true });
     showToast('Note added');
   }
+
+  if (loading) return <LoadingSpinner label="Loading preventive actions…" />;
+  if (error) return <ErrorState error={error} onRetry={() => fetchActions()} />;
 
   return (
     <div className="space-y-4">
@@ -145,10 +173,9 @@ export default function PreventiveActions() {
       {/* Detail modal */}
       <ActionDetail
         action={selected}
+        canEdit={canEdit}
         onClose={() => setSelectedId(null)}
-        onApprove={approve}
-        onReject={reject}
-        onStatusChange={changeStatus}
+        onSaveStatus={changeStatus}
         onAssign={assignOfficer}
         onAddNote={addNote}
       />
@@ -166,18 +193,93 @@ export default function PreventiveActions() {
   );
 }
 
-function ActionDetail({ action, onClose, onApprove, onReject, onStatusChange, onAssign, onAddNote }) {
+function ActionDetail({ action, canEdit, onClose, onSaveStatus, onAssign, onAddNote }) {
   const [noteText, setNoteText] = useState('');
   const [officer, setOfficer] = useState('');
+  const [isEditingStatus, setIsEditingStatus] = useState(false);
+  const [draftStatus, setDraftStatus] = useState('');
+  const [savingStatus, setSavingStatus] = useState(false);
+  const [savingAssign, setSavingAssign] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
+  const [actionError, setActionError] = useState(null);
+
+  useEffect(() => {
+    setIsEditingStatus(false);
+    setDraftStatus(action?.status || '');
+    setSavingStatus(false);
+    setActionError(null);
+    setNoteText('');
+    setOfficer('');
+  }, [action?.id, action?.status]);
 
   if (!action) return null;
   const isPending = action.status === 'Pending Review';
 
-  const officers = ['Rajesh Sharma', 'Anita Verma', 'Sunil Gupta', 'Priya Singh', 'Mohan Khan'];
+  async function handleSaveStatus() {
+    if (!draftStatus || draftStatus === action.status) return;
+    setSavingStatus(true);
+    setActionError(null);
+    try {
+      await onSaveStatus(action.id, draftStatus);
+      setIsEditingStatus(false);
+    } catch (err) {
+      setActionError(err.message || 'Could not update status.');
+    } finally {
+      setSavingStatus(false);
+    }
+  }
+
+  async function handleQuickStatus(status) {
+    setSavingStatus(true);
+    setActionError(null);
+    try {
+      await onSaveStatus(action.id, status);
+    } catch (err) {
+      setActionError(err.message || 'Could not update status.');
+    } finally {
+      setSavingStatus(false);
+    }
+  }
+
+  async function handleAssign() {
+    if (!officer) return;
+    setSavingAssign(true);
+    setActionError(null);
+    try {
+      await onAssign(action.id, officer);
+      setOfficer('');
+    } catch (err) {
+      setActionError(err.message || 'Could not assign officer.');
+    } finally {
+      setSavingAssign(false);
+    }
+  }
+
+  async function handleAddNote() {
+    const trimmed = noteText.trim();
+    if (!trimmed) return;
+    setSavingNote(true);
+    setActionError(null);
+    try {
+      await onAddNote(action.id, trimmed);
+      setNoteText('');
+    } catch (err) {
+      setActionError(err.message || 'Could not add note.');
+    } finally {
+      setSavingNote(false);
+    }
+  }
 
   return (
     <Modal open={!!action} onClose={onClose} title={`Action ${action.id}`} subtitle={action.cluster ? `Cluster ${action.cluster.id} · ${action.cluster.location}` : ''} size="lg">
       <div className="space-y-5">
+        {actionError && (
+          <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-100 text-sm text-red-700">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            {actionError}
+          </div>
+        )}
+
         {/* Meta */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <Meta icon={Building2} label="Department" value={action.dept} />
@@ -186,7 +288,71 @@ function ActionDetail({ action, onClose, onApprove, onReject, onStatusChange, on
           <Meta icon={Calendar} label="Due Date" value={action.dueDate} />
         </div>
 
-        <div><StatusBadge status={action.status} /></div>
+        {/* Status with Edit / Save */}
+        <div className="p-4 rounded-lg bg-gray-50 border border-gray-100">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-medium text-gray-500 uppercase tracking-wide">Status</span>
+              {!isEditingStatus && <StatusBadge status={action.status} />}
+            </div>
+
+            {canEdit && !isEditingStatus && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftStatus(action.status);
+                  setActionError(null);
+                  setIsEditingStatus(true);
+                }}
+                className="btn-secondary !py-1.5 !px-3 text-xs"
+              >
+                <Pencil className="w-3.5 h-3.5" /> Edit
+              </button>
+            )}
+          </div>
+
+          {canEdit && isEditingStatus && (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 mt-3">
+              <select
+                value={draftStatus}
+                onChange={(e) => setDraftStatus(e.target.value)}
+                disabled={savingStatus}
+                aria-label="Action status"
+                className="select flex-1"
+              >
+                {ACTION_STATUSES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveStatus}
+                  disabled={savingStatus || draftStatus === action.status}
+                  className="btn-primary !py-2 !px-4"
+                >
+                  {savingStatus ? (
+                    <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <><Check className="w-4 h-4" /> Save</>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditingStatus(false);
+                    setDraftStatus(action.status);
+                    setActionError(null);
+                  }}
+                  disabled={savingStatus}
+                  className="btn-secondary !py-2 !px-3"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Problem summary */}
         <Section title="Problem Summary" icon={FileText}>
@@ -220,45 +386,27 @@ function ActionDetail({ action, onClose, onApprove, onReject, onStatusChange, on
         </Section>
 
         {/* Approval actions */}
-        {isPending && (
+        {isPending && canEdit && !isEditingStatus && (
           <div className="flex flex-col sm:flex-row gap-3 p-4 rounded-lg bg-navy-50 border border-navy-100">
             <p className="text-sm text-navy-700 flex-1 self-center">Administrative review required. Approve or reject this recommendation.</p>
-            <button onClick={() => onApprove(action.id)} className="btn-accent"><Check className="w-4 h-4" /> Approve</button>
-            <button onClick={() => onReject(action.id)} className="btn bg-red-600 text-white hover:bg-red-500"><X className="w-4 h-4" /> Reject</button>
+            <button onClick={() => handleQuickStatus('Approved')} disabled={savingStatus} className="btn-accent"><Check className="w-4 h-4" /> Approve</button>
+            <button onClick={() => handleQuickStatus('Rejected')} disabled={savingStatus} className="btn bg-red-600 text-white hover:bg-red-500"><X className="w-4 h-4" /> Reject</button>
           </div>
-        )}
-
-        {/* Status change */}
-        {action.status !== 'Pending Review' && action.status !== 'Rejected' && (
-          <Section title="Update Status">
-            <div className="flex flex-wrap gap-2">
-              {ACTION_STATUSES.filter((s) => s !== 'Pending Review' && s !== 'Rejected').map((s) => (
-                <button
-                  key={s}
-                  onClick={() => onStatusChange(action.id, s)}
-                  disabled={action.status === s}
-                  className={`btn-secondary ${action.status === s ? 'opacity-50 cursor-default' : ''}`}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-          </Section>
         )}
 
         {/* Assign officer */}
         <Section title="Assign Responsible Officer">
           <div className="flex gap-2">
-            <select value={officer} onChange={(e) => setOfficer(e.target.value)} className="select flex-1">
+            <select value={officer} onChange={(e) => setOfficer(e.target.value)} disabled={!canEdit || savingAssign} className="select flex-1">
               <option value="">Select officer...</option>
-              {officers.map((o) => <option key={o} value={o}>{o}</option>)}
+              {OFFICERS.map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}
             </select>
             <button
-              onClick={() => { if (officer) { onAssign(action.id, officer); setOfficer(''); } }}
-              disabled={!officer}
+              onClick={handleAssign}
+              disabled={!canEdit || !officer || savingAssign}
               className="btn-primary"
             >
-              Assign
+              {savingAssign ? 'Assigning...' : 'Assign'}
             </button>
           </div>
         </Section>
@@ -270,12 +418,13 @@ function ActionDetail({ action, onClose, onApprove, onReject, onStatusChange, on
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
               placeholder="Add a note..."
+              disabled={!canEdit || savingNote}
               className="input flex-1"
-              onKeyDown={(e) => { if (e.key === 'Enter' && noteText.trim()) { onAddNote(action.id, noteText.trim()); setNoteText(''); } }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && noteText.trim()) { handleAddNote(); } }}
             />
             <button
-              onClick={() => { if (noteText.trim()) { onAddNote(action.id, noteText.trim()); setNoteText(''); } }}
-              disabled={!noteText.trim()}
+              onClick={handleAddNote}
+              disabled={!canEdit || !noteText.trim() || savingNote}
               className="btn-primary"
             >
               <MessageSquarePlus className="w-4 h-4" /> Add
@@ -298,7 +447,7 @@ function ActionDetail({ action, onClose, onApprove, onReject, onStatusChange, on
         {/* Status history */}
         <Section title="Status History" icon={History}>
           <div className="space-y-3">
-            {action.history.map((h, i) => (
+            {(action.history || []).map((h, i) => (
               <div key={i} className="flex gap-3">
                 <div className="flex flex-col items-center">
                   <span className="w-2.5 h-2.5 rounded-full bg-navy-400 mt-1" />

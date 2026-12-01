@@ -1,5 +1,8 @@
 {
   "name": "Grievance Intelligence",
   "description": "Administrative analytics and decision-support platform for citizen grievance root-cause intelligence and repeat-complaint prevention.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

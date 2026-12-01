@@ -9,6 +9,7 @@ import Hotspots from '@/pages/Hotspots';
 import PreventiveActions from '@/pages/PreventiveActions';
 import DataImport from '@/pages/DataImport';
 import { useAuth } from '@/context/AuthContext';
+import { FilterProvider } from '@/context/FilterContext';
 
 function ProtectedLayout({ children }: { children: ReactNode }) {
   const { isAuthenticated, loading } = useAuth();
@@ -40,7 +41,8 @@ export default function App() {
   }
 
   return (
-    <Routes>
+    <FilterProvider>
+      <Routes>
       <Route
         path="/login"
         element={isAuthenticated ? <Navigate to="/" replace /> : <Login />}
@@ -102,7 +104,8 @@ export default function App() {
         }
       />
       <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+      </Routes>
+    </FilterProvider>
   );
 }
 

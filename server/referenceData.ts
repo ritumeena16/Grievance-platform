@@ -16,6 +16,9 @@ export interface Ward {
   name: string;
   population: number;
   zone: string;
+  lat: number;
+  lng: number;
+  boundary: [number, number][];
 }
 
 export interface DescriptionSample {
@@ -59,11 +62,76 @@ export const CATEGORIES: Category[] = [
 ];
 
 export const WARDS: Ward[] = [
-  { id: 'w5', name: 'Ward 5', population: 42000, zone: 'North' },
-  { id: 'w8', name: 'Ward 8', population: 38000, zone: 'Central' },
-  { id: 'w12', name: 'Ward 12', population: 51000, zone: 'South' },
-  { id: 'w17', name: 'Ward 17', population: 29000, zone: 'East' },
-  { id: 'w21', name: 'Ward 21', population: 47000, zone: 'West' },
+  {
+    id: 'w5',
+    name: 'Ward 5',
+    population: 42000,
+    zone: 'North',
+    lat: 28.685,
+    lng: 77.215,
+    boundary: [
+      [28.720, 77.170],
+      [28.720, 77.260],
+      [28.650, 77.242],
+      [28.650, 77.188],
+    ],
+  },
+  {
+    id: 'w8',
+    name: 'Ward 8',
+    population: 38000,
+    zone: 'Central',
+    lat: 28.625,
+    lng: 77.215,
+    boundary: [
+      [28.645, 77.190],
+      [28.645, 77.240],
+      [28.605, 77.240],
+      [28.605, 77.190],
+    ],
+  },
+  {
+    id: 'w12',
+    name: 'Ward 12',
+    population: 51000,
+    zone: 'South',
+    lat: 28.560,
+    lng: 77.215,
+    boundary: [
+      [28.600, 77.188],
+      [28.600, 77.242],
+      [28.525, 77.260],
+      [28.525, 77.170],
+    ],
+  },
+  {
+    id: 'w17',
+    name: 'Ward 17',
+    population: 29000,
+    zone: 'East',
+    lat: 28.625,
+    lng: 77.295,
+    boundary: [
+      [28.648, 77.245],
+      [28.705, 77.345],
+      [28.540, 77.345],
+      [28.602, 77.245],
+    ],
+  },
+  {
+    id: 'w21',
+    name: 'Ward 21',
+    population: 47000,
+    zone: 'West',
+    lat: 28.625,
+    lng: 77.135,
+    boundary: [
+      [28.705, 77.085],
+      [28.648, 77.185],
+      [28.602, 77.185],
+      [28.540, 77.085],
+    ],
+  },
 ];
 
 export const STATUSES = [

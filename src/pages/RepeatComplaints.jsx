@@ -8,6 +8,7 @@ import FilterBar from '@/components/FilterBar';
 import Modal from '@/components/Modal';
 import { SeverityBadge, StatusBadge, RepeatBadge } from '@/components/Badges';
 import { api } from '@/services/api';
+import { useGlobalFilters } from '@/context/FilterContext';
 import { LoadingSpinner, ErrorState } from '@/hooks/useApi';
 
 const tooltipStyle = {
@@ -15,6 +16,7 @@ const tooltipStyle = {
 };
 
 export default function RepeatComplaints() {
+  const { dateRangeParam } = useGlobalFilters();
   const [clusters, setClusters] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -24,12 +26,13 @@ export default function RepeatComplaints() {
   const [selected, setSelected] = useState(null);
 
   useEffect(() => {
+    setSelected(null);
     let cancelled = false;
     (async () => {
       try {
         setLoading(true);
         setError(null);
-        const data = await api.getClusters();
+        const data = await api.getClusters({ dateRange: dateRangeParam });
         if (!cancelled) setClusters(data);
       } catch (err) {
         if (!cancelled) setError(err);
@@ -38,13 +41,13 @@ export default function RepeatComplaints() {
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [dateRangeParam]);
 
   async function refetch() {
     try {
       setLoading(true);
       setError(null);
-      const data = await api.getClusters();
+      const data = await api.getClusters({ dateRange: dateRangeParam });
       setClusters(data);
     } catch (err) {
       setError(err);
@@ -139,7 +142,7 @@ export default function RepeatComplaints() {
         )}
       </div>
 
-      <ClusterDetail cluster={selected} onClose={() => setSelected(null)} />
+      <ClusterDetail cluster={selected} dateRangeParam={dateRangeParam} onClose={() => setSelected(null)} />
     </div>
   );
 }
@@ -182,7 +185,7 @@ function ClusterRow({ cluster, onView }) {
   );
 }
 
-function ClusterDetail({ cluster, onClose }) {
+function ClusterDetail({ cluster, dateRangeParam, onClose }) {
   const [detail, setDetail] = useState(null);
   const [analysis, setAnalysis] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -194,7 +197,7 @@ function ClusterDetail({ cluster, onClose }) {
       try {
         setLoading(true);
         const [d, a] = await Promise.all([
-          api.getCluster(cluster.id),
+          api.getCluster(cluster.id, { dateRange: dateRangeParam }),
           api.getRootCause(cluster.id),
         ]);
         if (!cancelled) { setDetail(d); setAnalysis(a); }
@@ -205,7 +208,7 @@ function ClusterDetail({ cluster, onClose }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [cluster]);
+  }, [cluster, dateRangeParam]);
 
   if (!cluster) return null;
 

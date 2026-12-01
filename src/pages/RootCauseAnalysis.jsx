@@ -1,21 +1,46 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   GitBranch, Search, FileSearch, Lightbulb, ShieldCheck, AlertTriangle,
-  ArrowRight, MapPin, TrendingUp, ChevronRight, Info,
+  ArrowRight, MapPin, ChevronRight, Info,
 } from 'lucide-react';
 import FilterBar from '@/components/FilterBar';
 import { ConfidenceBadge, SeverityBadge, PriorityBadge } from '@/components/Badges';
-import { CLUSTERS, DEPARTMENTS, getRootCauseAnalysis } from '@/data/mockData';
+import { api } from '@/services/api';
+import { useGlobalFilters } from '@/context/FilterContext';
+import { useReferenceData, LoadingSpinner, ErrorState } from '@/hooks/useApi';
 import { useNavigate } from 'react-router-dom';
 
 export default function RootCauseAnalysis() {
   const navigate = useNavigate();
+  const { dateRangeParam } = useGlobalFilters();
+  const { reference } = useReferenceData();
+  const [clusters, setClusters] = useState([]);
+  const [loadingClusters, setLoadingClusters] = useState(true);
+  const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
   const [dept, setDept] = useState('all');
-  const [selectedId, setSelectedId] = useState(CLUSTERS[0]?.id || null);
+  const [selectedId, setSelectedId] = useState(null);
+  const [analysis, setAnalysis] = useState(null);
+
+  const fetchClusters = useCallback(async () => {
+    try {
+      setLoadingClusters(true);
+      setError(null);
+      const data = await api.getClusters({ dateRange: dateRangeParam });
+      setClusters(data);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoadingClusters(false);
+    }
+  }, [dateRangeParam]);
+
+  useEffect(() => {
+    fetchClusters();
+  }, [fetchClusters]);
 
   const filtered = useMemo(() => {
-    return CLUSTERS.filter((c) => {
+    return clusters.filter((c) => {
       if (search) {
         const q = search.toLowerCase();
         if (!c.sampleDescription.toLowerCase().includes(q) && !c.location.toLowerCase().includes(q) && !c.id.toLowerCase().includes(q)) return false;
@@ -23,17 +48,37 @@ export default function RootCauseAnalysis() {
       if (dept !== 'all' && c.deptId !== dept) return false;
       return true;
     });
-  }, [search, dept]);
+  }, [clusters, search, dept]);
 
-  const selected = CLUSTERS.find((c) => c.id === selectedId) || filtered[0];
-  const analysis = selected ? getRootCauseAnalysis(selected) : null;
+  const selected = filtered.find((c) => c.id === selectedId) || filtered[0] || null;
+
+  useEffect(() => {
+    if (!selected?.id) {
+      setAnalysis(null);
+      return;
+    }
+    let cancelled = false;
+    api.getRootCause(selected.id, { dateRange: dateRangeParam })
+      .then((res) => {
+        if (!cancelled) setAnalysis(res);
+      })
+      .catch(() => {
+        if (!cancelled) setAnalysis(null);
+      });
+    return () => { cancelled = true; };
+  }, [selected?.id, dateRangeParam]);
+
+  const departments = reference?.departments || [];
 
   const filters = [
     { key: 'dept', label: 'Department', value: dept, onChange: setDept, options: [
       { value: 'all', label: 'All Departments' },
-      ...DEPARTMENTS.map((d) => ({ value: d.id, label: d.name })),
+      ...departments.map((d) => ({ value: d.id, label: d.name })),
     ]},
   ];
+
+  if (loadingClusters) return <LoadingSpinner label="Loading root-cause clusters…" />;
+  if (error) return <ErrorState error={error} onRetry={fetchClusters} />;
 
   return (
     <div className="space-y-4">
